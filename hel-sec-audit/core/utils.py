@@ -1,44 +1,84 @@
-# core/utils.py
-# Utility functions for the security audit tool.
-
-import subprocess
+"""Safe helpers: never raise, never call sudo, always time-limited."""
+import os
 import platform
+import shutil
+import subprocess
 
-def run_command(command, sudo_required=False):
-    """
-    Runs a shell command and captures its output and return code.
-    :param command: A list of strings representing the command and its arguments.
-    :param sudo_required: If True, prepends 'sudo' to the command on Linux.
-    :return: Tuple of (stdout, stderr, return_code).
-    """
-    if sudo_required and is_linux():
-        command = ["sudo"] + command
-    
+_SBIN = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def _env():
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    env["LANG"] = "C"
+    env["PATH"] = env.get("PATH", "") + ":" + _SBIN
+    return env
+
+
+def run(cmd, timeout=20):
+    """Run a command (list). Returns (returncode, stdout, stderr)."""
     try:
-        # Use shell=True for windows commands that are not direct executables
-        # but rely on shell features (e.g., 'dir', 'type').
-        # However, for security and consistency, it's generally better to avoid shell=True
-        # unless absolutely necessary. For simple commands like 'apt' or 'pacman',
-        # shell=False is preferred.
-        process = subprocess.Popen(
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,  # Decode stdout/stderr as text
-            encoding='utf-8', # Specify encoding
-            errors='ignore' # Ignore decoding errors
-        )
-        stdout, stderr = process.communicate()
-        return stdout, stderr, process.returncode
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           env=_env(), errors="replace", stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout, p.stderr
     except FileNotFoundError:
-        return "", f"Error: Command '{command[0]}' not found.", 127
-    except Exception as e:
-        return "", f"An error occurred while running command: {e}", 1
+        return 127, "", "%s: command not found" % cmd[0]
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out after %ss" % timeout
+    except Exception as exc:  # pragma: no cover
+        return 1, "", str(exc)
+
+
+def which(name):
+    return shutil.which(name, path=_env()["PATH"])
+
+
+def read(path, limit=4_000_000):
+    """Return file text, or None if missing/unreadable."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(limit)
+    except OSError:
+        return None
+
+
+def read_int(path):
+    txt = read(path)
+    if txt is None:
+        return None
+    try:
+        return int(txt.strip().split()[0])
+    except (ValueError, IndexError):
+        return None
+
 
 def is_linux():
-    """Checks if the current OS is Linux."""
     return platform.system() == "Linux"
 
-def is_windows():
-    """Checks if the current OS is Windows."""
-    return platform.system() == "Windows"
+
+def is_root():
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def service_state(unit):
+    """Return 'active', 'inactive', 'failed', 'missing' or None if no systemd."""
+    if not which("systemctl"):
+        return None
+    rc, out, _ = run(["systemctl", "is-active", unit], timeout=8)
+    state = out.strip()
+    if state in ("active", "inactive", "failed", "activating"):
+        if state == "inactive":
+            rc2, out2, _ = run(["systemctl", "list-unit-files", unit + ".service",
+                                "--no-legend"], timeout=8)
+            if not out2.strip():
+                return "missing"
+        return state
+    return "missing"
+
+
+def human_age(seconds):
+    days = int(seconds // 86400)
+    if days >= 1:
+        return "%d day%s" % (days, "" if days == 1 else "s")
+    hours = int(seconds // 3600)
+    return "%d hour%s" % (hours, "" if hours == 1 else "s")

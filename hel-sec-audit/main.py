@@ -1,17 +1,13 @@
+#!/usr/bin/env python3
 import os
 import sys
-from PyQt5.QtWidgets import QApplication
-from PyQt5.QtGui import QIcon
 
-from gui.main_window import MainWindow
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
 
 if __name__ == "__main__":
-    app = QApplication(sys.argv)
-
-    base_path = os.path.dirname(os.path.abspath(__file__))
-    icon_path = os.path.join(base_path, "gui", "assets", "app_icon.png")
-    app.setWindowIcon(QIcon(icon_path))
-
-    main_win = MainWindow()
-    main_win.show()
-    sys.exit(app.exec_())
+    if "--cli" in sys.argv:
+        from cli import main
+        sys.exit(main([a for a in sys.argv[1:]]))
+    from gui.app import run
+    sys.exit(run())
